@@ -24,6 +24,7 @@ import os
 import sqlite3
 import subprocess
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -160,6 +161,27 @@ TOOL_SPECS = [
             "fact": {"type": "string"}}, "required": ["fact"]}}},
 ]
 
+
+def execute_tool_calls(tool_calls, impls: dict, label: str = "") -> list[dict]:
+    """Run every tool call from one model turn concurrently (threads — these
+    are I/O-bound: network calls or, for spawn_subagent, a whole nested LLM
+    loop). Returns tool-result messages in the same order as tool_calls."""
+    prefix = f"  [{label}] " if label else "  "
+
+    def run_one(call):
+        name = call.function.name
+        try:
+            args = json.loads(call.function.arguments or "{}")
+            result = impls[name](**args)
+        except Exception as exc:
+            result = f"[tool error] {type(exc).__name__}: {exc}"
+        print(f"{prefix}tool {name}({call.function.arguments[:120]}) -> {result[:120]!r}")
+        return {"role": "tool", "tool_call_id": call.id, "content": result[:MAX_TOOL_OUTPUT]}
+
+    with ThreadPoolExecutor(max_workers=len(tool_calls)) as pool:
+        return list(pool.map(run_one, tool_calls))
+
+
 # ---------------------------------------------------------------- subagent
 
 # Snapshot the tool set *before* spawn_subagent is registered below, so
@@ -186,16 +208,7 @@ def spawn_subagent(task: str) -> str:
             print(f"  [subagent] done -> {reply[:120]!r}")
             return reply
         messages.append(msg)
-        for call in msg.tool_calls:
-            args = json.loads(call.function.arguments or "{}")
-            try:
-                result = SUBAGENT_TOOL_IMPLS[call.function.name](**args)
-            except Exception as exc:
-                result = f"[tool error] {exc}"
-            print(f"  [subagent] tool {call.function.name}"
-                  f"({call.function.arguments[:120]}) -> {result[:120]!r}")
-            messages.append({"role": "tool", "tool_call_id": call.id,
-                             "content": result[:MAX_TOOL_OUTPUT]})
+        messages += execute_tool_calls(msg.tool_calls, SUBAGENT_TOOL_IMPLS, label="subagent")
     print("  [subagent] hit iteration limit")
     return "(subagent hit iteration limit)"
 
@@ -250,18 +263,7 @@ def respond(user_text: str) -> str:
             return reply
 
         messages.append(msg)
-        for call in msg.tool_calls:
-            name = call.function.name
-            try:
-                args = json.loads(call.function.arguments or "{}")
-                result = TOOL_IMPLS[name](**args)
-            except Exception as exc:  # feed errors back so the model can recover
-                result = f"[tool error] {type(exc).__name__}: {exc}"
-            print(f"  tool {name}({call.function.arguments[:120]}) -> {result[:120]!r}")
-            messages.append({
-                "role": "tool", "tool_call_id": call.id,
-                "content": result[:MAX_TOOL_OUTPUT],
-            })
+        messages += execute_tool_calls(msg.tool_calls, TOOL_IMPLS)
 
     log_message("assistant", "(hit tool iteration limit)")
     return "I hit my tool-call limit on that one — try breaking it into smaller steps."
