@@ -191,11 +191,12 @@ SUBAGENT_TOOL_SPECS = list(TOOL_SPECS)
 SUBAGENT_TOOL_IMPLS = dict(TOOL_IMPLS)
 
 
-def spawn_subagent(task: str) -> str:
-    """Run a task in an isolated context; return only the final answer."""
-    print(f"  [subagent] task: {task[:120]}")
+def spawn_subagent(task: str, role: str) -> str:
+    """Run a task in an isolated context, framed by a persona; return only the final answer."""
+    label = f"subagent:{role[:30]}"
+    print(f"  [{label}] task: {task[:120]}")
     messages = [
-        {"role": "system", "content": "You are a focused subagent. "
+        {"role": "system", "content": f"You are {role}. "
          "Complete the task and reply with a concise result only."},
         {"role": "user", "content": task},
     ]
@@ -205,11 +206,11 @@ def spawn_subagent(task: str) -> str:
         msg = completion.choices[0].message
         if not msg.tool_calls:
             reply = msg.content or "(empty)"
-            print(f"  [subagent] done -> {reply[:120]!r}")
+            print(f"  [{label}] done -> {reply[:120]!r}")
             return reply
         messages.append(msg)
-        messages += execute_tool_calls(msg.tool_calls, SUBAGENT_TOOL_IMPLS, label="subagent")
-    print("  [subagent] hit iteration limit")
+        messages += execute_tool_calls(msg.tool_calls, SUBAGENT_TOOL_IMPLS, label=label)
+    print(f"  [{label}] hit iteration limit")
     return "(subagent hit iteration limit)"
 
 
@@ -224,8 +225,13 @@ TOOL_SPECS.append({"type": "function", "function": {
     "parameters": {"type": "object", "properties": {
         "task": {"type": "string", "description": "A complete, self-contained "
             "description of the task. The subagent starts with no memory of this "
-            "conversation, so include everything it needs to know."}},
-        "required": ["task"]}}})
+            "conversation, so include everything it needs to know."},
+        "role": {"type": "string", "description": "A short persona tailored to "
+            "this specific task, e.g. 'a meticulous financial analyst who "
+            "verifies arithmetic with run_shell' or 'a web researcher who cites "
+            "sources'. Shapes how the subagent approaches the work — pick one "
+            "that fits the task rather than reusing the same persona every time."}},
+        "required": ["task", "role"]}}})
 
 
 # ---------------------------------------------------------------- agent loop
