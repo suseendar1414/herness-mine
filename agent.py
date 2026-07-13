@@ -171,6 +171,7 @@ SUBAGENT_TOOL_IMPLS = dict(TOOL_IMPLS)
 
 def spawn_subagent(task: str) -> str:
     """Run a task in an isolated context; return only the final answer."""
+    print(f"  [subagent] task: {task[:120]}")
     messages = [
         {"role": "system", "content": "You are a focused subagent. "
          "Complete the task and reply with a concise result only."},
@@ -181,7 +182,9 @@ def spawn_subagent(task: str) -> str:
             model=MODEL, messages=messages, tools=SUBAGENT_TOOL_SPECS, temperature=0.6)
         msg = completion.choices[0].message
         if not msg.tool_calls:
-            return msg.content or "(empty)"
+            reply = msg.content or "(empty)"
+            print(f"  [subagent] done -> {reply[:120]!r}")
+            return reply
         messages.append(msg)
         for call in msg.tool_calls:
             args = json.loads(call.function.arguments or "{}")
@@ -189,8 +192,11 @@ def spawn_subagent(task: str) -> str:
                 result = SUBAGENT_TOOL_IMPLS[call.function.name](**args)
             except Exception as exc:
                 result = f"[tool error] {exc}"
+            print(f"  [subagent] tool {call.function.name}"
+                  f"({call.function.arguments[:120]}) -> {result[:120]!r}")
             messages.append({"role": "tool", "tool_call_id": call.id,
                              "content": result[:MAX_TOOL_OUTPUT]})
+    print("  [subagent] hit iteration limit")
     return "(subagent hit iteration limit)"
 
 
